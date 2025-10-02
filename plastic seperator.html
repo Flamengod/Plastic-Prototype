@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Plastic Live Scanner</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.16.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: linear-gradient(135deg, #0f2027, #203a43, #2c5364);
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      color: white;
+    }
+    h1 { margin-bottom: 10px; }
+    video, canvas {
+      border-radius: 12px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.3);
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #container {
+      position: relative;
+      width: 80%;
+      max-width: 800px;
+      aspect-ratio: 4/3;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    #status {
+      margin-top: 15px;
+      font-size: 1.2rem;
+      font-weight: bold;
+      padding: 10px 20px;
+      border-radius: 8px;
+      backdrop-filter: blur(6px);
+      background: rgba(0,0,0,0.5);
+    }
+    .plastic { color: #00ff7f; }
+    .not-plastic { color: #ff4d4d; }
+    #log {
+      margin-top: 20px;
+      width: 80%;
+      max-width: 800px;
+      background: rgba(255,255,255,0.1);
+      border-radius: 10px;
+      padding: 15px;
+      font-size: 0.9rem;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    #resetBtn {
+      margin-top: 10px;
+      padding: 10px 20px;
+      font-size: 1rem;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: #ff4d4d;
+      color: white;
+      transition: background 0.3s;
+    }
+    #resetBtn:hover {
+      background: #e03c3c;
+    }
+  </style>
+</head>
+<body>
+  <h1>♻️ Plastic Live Scanner</h1>
+  <div id="container">
+    <video id="webcam" autoplay playsinline></video>
+    <canvas id="canvas"></canvas>
+  </div>
+  <div id="status">Loading model...</div>
+  <button id="resetBtn" disabled>🔄 Reset Scanner</button>
+  <div id="log"><strong>Detection Log:</strong><br></div>
+
+  <script>
+    let net;
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const statusText = document.getElementById('status');
+    const logDiv = document.getElementById('log');
+    const resetBtn = document.getElementById('resetBtn');
+
+    const plasticClasses = ["bottle", "cup", "fork", "knife", "spoon", "plastic bag"];
+
+    let plasticTimer = null;
+    let confirmedPlastic = false;
+    let scanningActive = true;
+
+    async function setupCamera() {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: 640, height: 480 },
+        audio: false
+      });
+      video.srcObject = stream;
+      return new Promise(resolve => {
+        video.onloadedmetadata = () => resolve(video);
+      });
+    }
+
+    function resizeCanvas() {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+
+    function logDetection(message) {
+      const time = new Date().toLocaleTimeString();
+      logDiv.innerHTML += `[${time}] ${message}<br>`;
+      logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    async function detectFrame() {
+      if (!scanningActive) {
+        requestAnimationFrame(detectFrame);
+        return;
+      }
+
+      const predictions = await net.detect(video);
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      let foundPlastic = false;
+      let label = "";
+      let confidence = 0;
+
+      predictions.forEach(pred => {
+        if (plasticClasses.includes(pred.class)) {
+          foundPlastic = true;
+          label = pred.class;
+          confidence = pred.score;
+
+          const [x, y, w, h] = pred.bbox;
+          ctx.strokeStyle = "#00ff7f";
+          ctx.lineWidth = 4;
+          ctx.shadowColor = "#00ff7f";
+          ctx.shadowBlur = 20;
+          ctx.strokeRect(x, y, w, h);
+
+          ctx.fillStyle = "white";
+          ctx.shadowBlur = 0;
+          ctx.font = "18px Arial";
+          ctx.fillText(`${label} ${(confidence*100).toFixed(1)}%`, x + 5, y > 20 ? y - 8 : y + 20);
+        }
+      });
+
+      if (foundPlastic && confidence >= 0.6) {
+        if (!plasticTimer && !confirmedPlastic) {
+          plasticTimer = setTimeout(() => {
+            confirmedPlastic = true;
+            scanningActive = false; // stop until reset
+            statusText.innerHTML = "✅ Plastic detected – sit down";
+            statusText.className = "plastic";
+            logDetection(`Plastic confirmed: ${label}`);
+
+            resetBtn.disabled = false;
+
+            // Auto reset after 5 seconds
+            setTimeout(resetScanner, 5000);
+
+          }, 3000);
+        }
+        if (!confirmedPlastic) {
+          statusText.innerHTML = `🔎 Detecting plastic... ${Math.round(confidence*100)}%`;
+          statusText.className = "";
+        }
+      } else {
+        if (plasticTimer) {
+          clearTimeout(plasticTimer);
+          plasticTimer = null;
+        }
+        if (!confirmedPlastic) {
+          statusText.innerHTML = "❌ No Plastic Detected";
+          statusText.className = "not-plastic";
+        }
+      }
+
+      requestAnimationFrame(detectFrame);
+    }
+
+    function resetScanner() {
+      confirmedPlastic = false;
+      scanningActive = true;
+      plasticTimer = null;
+      resetBtn.disabled = true;
+      statusText.innerHTML = "🔄 Ready to scan next item...";
+      statusText.className = "";
+      logDetection("Scanner reset. Ready for new item.");
+    }
+
+    async function main() {
+      await setupCamera();
+      video.play();
+      resizeCanvas();
+      net = await cocoSsd.load();
+      statusText.innerText = "Model loaded! Scanning for plastic...";
+      detectFrame();
+    }
+
+    resetBtn.addEventListener("click", resetScanner);
+    window.addEventListener("resize", resizeCanvas);
+    main();
+  </script>
+</body>
+</html>
